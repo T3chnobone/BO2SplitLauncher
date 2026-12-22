@@ -1,0 +1,98 @@
+name: Build and release
+
+# Publishes the release that Settings > Check for updates installs.
+# To ship an update: raise APP_VERSION in launcher.py and push to main.
+# A push that keeps the same APP_VERSION builds and checks everything but publishes nothing.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - launcher.py
+      - padhub.py
+      - winapi.py
+      - xinput_proxy/**
+      - build.bat
+      - run_without_building.bat
+      - requirements.txt
+      - README.md
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Read launcher version
+        id: version
+        shell: pwsh
+        run: |
+          $text = Get-Content launcher.py -Raw
+          if ($text -notmatch 'APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"') {
+            throw 'APP_VERSION must be a three-part numeric version'
+          }
+          $v = $Matches[1]
+          "version=$v" >> $env:GITHUB_OUTPUT
+          git ls-remote --exit-code --tags origin "refs/tags/v$v" | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "v$v is already released. Raise APP_VERSION to publish an update."
+          } else {
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
+      - name: Build 32-bit XInput proxy
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check ziglang==0.13.0
+          python -m ziglang cc -target x86-windows-gnu -O2 -shared `
+            -o xinput1_3.dll xinput_proxy/xinput_proxy.c xinput_proxy/xinput1_3.def -luser32 -lkernel32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows executable
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt pyinstaller
+          python -m PyInstaller --noconfirm --onefile --windowed --name BO2SplitLauncher `
+            --add-binary 'xinput1_3.dll;.' launcher.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Python release
+        shell: pwsh
+        run: |
+          $files = @(
+            'launcher.py', 'padhub.py', 'winapi.py', 'README.md', 'requirements.txt',
+            'build.bat', 'run_without_building.bat', 'xinput1_3.dll', 'xinput_proxy'
+          )
+          Compress-Archive -Path $files -DestinationPath BO2SplitLauncher.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BO2SplitLauncher-${{ steps.version.outputs.version }}
+          path: |
+            BO2SplitLauncher.zip
+            dist/BO2SplitLauncher.exe
+
+      - name: Publish GitHub release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.version.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: BO2 Split Launcher ${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            BO2SplitLauncher.zip
+            dist/BO2SplitLauncher.exe

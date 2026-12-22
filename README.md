@@ -38,16 +38,22 @@ Profiles are saved in `%APPDATA%\BO2SplitLauncher\profiles.json`. If it crashes,
 
 ## GitHub updates
 
-Choose **Settings > Check for updates**. The launcher checks the latest published release in
-`T3chnobone/BO2SplitLauncher`. If its version tag is newer than the installed version, it automatically
-downloads `BO2SplitLauncher.exe` when running as an EXE, or `BO2SplitLauncher.zip` when running from Python,
-validates the download, replaces the program files and restarts. Settings and profiles stay in `%APPDATA%`
-and are not replaced.
+Choose **Settings > Check for updates**. The launcher looks at the latest published release in
+`T3chnobone/BO2SplitLauncher`. If its version tag is newer than the installed version, Settings says so and the
+menu item changes to **Install update vX.Y.Z**. Pick it to download `BO2SplitLauncher.exe` (when running the EXE)
+or `BO2SplitLauncher.zip` (when running from Python). The launcher checks the download, replaces its program
+files and restarts. Settings and profiles stay in `%APPDATA%` and are not replaced.
 
-Releases use numeric tags such as `v1.0.1`. No update is installed when the latest release is the same as or
-older than the running version. Update checks only run when requested from Settings. Download or installation
-errors appear on the Settings screen; the external installer also writes `%APPDATA%\BO2SplitLauncher\updates\update.log`.
-The repository setting can be changed with `update_repo` in `config.json`.
+Nothing is checked or downloaded unless you ask from Settings. Errors appear on the Settings screen; the installer
+also writes `%APPDATA%\BO2SplitLauncher\updates\update.log`. The repository can be changed with `update_repo` in
+`config.json`.
+
+### Publishing an update
+
+Raise `APP_VERSION` in `launcher.py` (e.g. `1.0.0` to `1.0.1`) and push to `main`. The **Build and release**
+GitHub Action builds `xinput1_3.dll` and `BO2SplitLauncher.exe` on Windows, packs `BO2SplitLauncher.zip` and
+publishes release `v1.0.1` with both files. Every copy of the launcher then finds it under Check for updates.
+Pushes that keep the same `APP_VERSION` are built and checked but publish nothing.
 
 ## Controls
 
