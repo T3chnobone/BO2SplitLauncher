@@ -208,6 +208,7 @@ class GitHubUpdater:
         self.app = app
         self.status = "Updates have not been checked yet"
         self.busy = False
+        self.available = None    # newer release found by the last check, installed on request
         self.lock = threading.Lock()
 
     def set_status(self, text):
@@ -218,13 +219,21 @@ class GitHubUpdater:
         with self.lock:
             return self.status
 
-    def start(self):
+    def available_tag(self):
+        with self.lock:
+            return self.available["tag_name"] if self.available else None
+
+    def start(self, install=False):
+        """Checks GitHub, or with install=True downloads and installs the release found."""
         with self.lock:
             if self.busy:
                 return
+            if install and not self.available:
+                install = False
             self.busy = True
-            self.status = "Checking GitHub for updates..."
-        threading.Thread(target=self._run, name="github-update", daemon=True).start()
+            self.status = "Downloading the update..." if install else "Checking GitHub for updates..."
+        target = self._install if install else self._check
+        threading.Thread(target=target, name="github-update", daemon=True).start()
 
     def repo(self):
         repo = (self.app.cfg.get("update_repo") or UPDATE_REPO).strip()
@@ -248,6 +257,8 @@ class GitHubUpdater:
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise RuntimeError("No published GitHub release was found") from e
+            if e.code in (403, 429):
+                raise RuntimeError("GitHub is limiting requests. Try again in a few minutes") from e
             raise RuntimeError("GitHub returned HTTP %d" % e.code) from e
         except urllib.error.URLError as e:
             raise RuntimeError("Could not reach GitHub: %s" % e.reason) from e
@@ -405,15 +416,30 @@ class GitHubUpdater:
         subprocess.Popen(["cmd.exe", "/c", script], cwd=DATA_DIR,
                          creationflags=0x08000000, close_fds=True)
 
-    def _run(self):
+    def _check(self):
         try:
             release = self.latest_release()
             tag = release["tag_name"]
-            remote = version_key(tag)
-            current = version_key(APP_VERSION)
-            if remote <= current:
+            if version_key(tag) <= version_key(APP_VERSION):
+                with self.lock:
+                    self.available = None
                 self.set_status("You are up to date (version %s)" % APP_VERSION)
                 return
+            self.choose_asset(release, bool(getattr(sys, "frozen", False)))   # fail early if missing
+            with self.lock:
+                self.available = release
+            self.set_status("Version %s is available (you have %s)" % (tag, APP_VERSION))
+        except Exception as e:
+            self.set_status("Update check failed: %s" % e)
+        finally:
+            with self.lock:
+                self.busy = False
+
+    def _install(self):
+        try:
+            with self.lock:
+                release = self.available
+            tag = release["tag_name"]
             self.set_status("Downloading version %s..." % tag)
             asset = self.choose_asset(release, bool(getattr(sys, "frozen", False)))
             downloaded = self.download_asset(asset)
@@ -819,30 +845,35 @@ class MainMenu(Screen):
 
 
 class SettingsScreen(Screen):
-    ITEMS = ["Game folder", "Check for updates", "Back"]
-
     def __init__(self, app):
         super().__init__(app)
         self.index = 0
 
+    def items(self):
+        tag = self.app.updater.available_tag()
+        return ["Game folder", "Install update %s" % tag if tag else "Check for updates", "Back"]
+
     def on_action(self, pad, action):
+        items = self.items()
         if action == UP:
-            self.index = (self.index - 1) % len(self.ITEMS)
+            self.index = (self.index - 1) % len(items)
         elif action == DOWN:
-            self.index = (self.index + 1) % len(self.ITEMS)
+            self.index = (self.index + 1) % len(items)
         elif action == B:
             self.app.pop()
         elif action in (A, START):
-            choice = self.ITEMS[self.index]
+            choice = items[self.index]
             if choice == "Game folder":
                 self.app.push(GameFolderScreen(self.app))
             elif choice == "Check for updates":
                 self.app.updater.start()
+            elif choice.startswith("Install update"):
+                self.app.updater.start(install=True)
             else:
                 self.app.pop()
 
     def draw(self, ui):
-        ui.title("SETTINGS", "A select   B back   |   Updates install and restart automatically")
+        ui.title("SETTINGS", "A select   B back   |   Installing an update restarts the launcher")
         w, s = ui.surface.get_width(), ui.s
         ui.text("Version %s" % APP_VERSION, (w / 2, 175 * s), 28, MUTED, anchor="center")
         repo = self.app.cfg.get("update_repo", UPDATE_REPO)
@@ -852,7 +883,7 @@ class SettingsScreen(Screen):
             status = status[:112] + "..."
         ui.text(status, (w / 2, 285 * s), 26, ACCENT if self.app.updater.busy else TEXT,
                 anchor="center")
-        ui.menu(self.ITEMS, self.index, 390 * s)
+        ui.menu(self.items(), self.index, 390 * s)
 
 
 class GameFolderScreen(Screen):
